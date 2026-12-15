@@ -80,7 +80,9 @@ object StorageAnalyzer {
 
     suspend fun analyzeAccessibleFiles(
         allAccessibleFiles: List<FileItem>,
-        includeDuplicateScan: Boolean = true
+        includeDuplicateScan: Boolean = true,
+        cachedHashProvider: (suspend (FileItem) -> String?)? = null,
+        onHashComputed: (suspend (FileItem, String) -> Unit)? = null
     ): StorageAnalysisReport = withContext(Dispatchers.Default) {
         val (totalBytes, usedBytes, availBytes) = queryVolumeMetrics()
         val regularFiles = allAccessibleFiles.filter { !it.isDirectory }
@@ -129,7 +131,11 @@ object StorageAnalyzer {
             .take(15)
 
         val duplicateGroups = if (includeDuplicateScan) {
-            findExactDuplicates(regularFiles)
+            findExactDuplicates(
+                files = regularFiles,
+                cachedHashProvider = cachedHashProvider,
+                onHashComputed = onHashComputed
+            )
         } else {
             emptyList()
         }
@@ -151,7 +157,11 @@ object StorageAnalyzer {
     /**
      * Exact duplicate detection using file size pre-filtering followed by SHA-256 content hashing.
      */
-    suspend fun findExactDuplicates(files: List<FileItem>): List<DuplicateGroup> = withContext(Dispatchers.IO) {
+    suspend fun findExactDuplicates(
+        files: List<FileItem>,
+        cachedHashProvider: (suspend (FileItem) -> String?)? = null,
+        onHashComputed: (suspend (FileItem, String) -> Unit)? = null
+    ): List<DuplicateGroup> = withContext(Dispatchers.IO) {
         // Step 1: Filter by identical non-zero byte size (ignore tiny < 4KB files to avoid noise)
         val sizeCandidates = files
             .filter { !it.isDirectory && it.sizeBytes >= 4096L }
@@ -172,11 +182,20 @@ object StorageAnalyzer {
                 listOf(sameSizeItems)
             }
 
-            // Step 3: Full SHA-256 content hash
+            // Step 3: Full SHA-256 content hash (with optional Room cache reuse)
             for (candidateGroup in partialMatchedGroups) {
                 currentCoroutineContext().ensureActive()
                 val byFullHash = candidateGroup.groupBy { item ->
-                    computeFileHash(File(item.path), "SHA-256") ?: ""
+                    val cached = cachedHashProvider?.invoke(item)
+                    if (!cached.isNullOrEmpty()) {
+                        cached
+                    } else {
+                        val computed = computeFileHash(File(item.path), "SHA-256") ?: ""
+                        if (computed.isNotEmpty()) {
+                            onHashComputed?.invoke(item, computed)
+                        }
+                        computed
+                    }
                 }
                 for ((sha256, identicalFiles) in byFullHash) {
                     if (sha256.isNotEmpty() && identicalFiles.size >= 2) {

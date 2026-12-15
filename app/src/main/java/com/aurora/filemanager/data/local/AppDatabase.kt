@@ -11,6 +11,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -84,8 +86,8 @@ data class OperationHistoryEntity(
 
 @Entity(tableName = "trash_files")
 data class TrashEntity(
-    @PrimaryKey val originalPath: String,
-    val trashPath: String,
+    @PrimaryKey val trashPath: String,
+    val originalPath: String,
     val originalName: String,
     val originalParentPath: String,
     val fileSizeBytes: Long,
@@ -215,8 +217,8 @@ interface AuroraDao {
         OperationHistoryEntity::class,
         TrashEntity::class
     ],
-    version = 2,
-    exportSchema = false
+    version = 3,
+    exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun auroraDao(): AuroraDao
@@ -225,6 +227,38 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `trash_files_new` (
+                        `trashPath` TEXT NOT NULL,
+                        `originalPath` TEXT NOT NULL,
+                        `originalName` TEXT NOT NULL,
+                        `originalParentPath` TEXT NOT NULL,
+                        `fileSizeBytes` INTEGER NOT NULL,
+                        `deletedAtMillis` INTEGER NOT NULL,
+                        `isDirectory` INTEGER NOT NULL,
+                        PRIMARY KEY(`trashPath`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT OR REPLACE INTO `trash_files_new` (
+                        `trashPath`, `originalPath`, `originalName`, `originalParentPath`,
+                        `fileSizeBytes`, `deletedAtMillis`, `isDirectory`
+                    )
+                    SELECT `trashPath`, `originalPath`, `originalName`, `originalParentPath`,
+                        `fileSizeBytes`, `deletedAtMillis`, `isDirectory`
+                    FROM `trash_files`
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE `trash_files`")
+                db.execSQL("ALTER TABLE `trash_files_new` RENAME TO `trash_files`")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -232,7 +266,8 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "aurora_files.db"
                 )
-                    .fallbackToDestructiveMigration()
+                    .addMigrations(MIGRATION_2_3)
+                    .fallbackToDestructiveMigrationFrom(1)
                     .build()
                     .also { INSTANCE = it }
             }

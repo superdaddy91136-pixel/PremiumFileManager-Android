@@ -70,6 +70,7 @@ import com.aurora.filemanager.data.model.FileItem
 import com.aurora.filemanager.ui.theme.AuroraPalette
 import com.aurora.filemanager.ui.theme.AuroraRadius
 import com.aurora.filemanager.ui.theme.AuroraTheme
+import com.aurora.filemanager.util.ThumbnailAndMetadataManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -106,36 +107,11 @@ fun ImageViewerScreen(
 
     val currentItem = safeImages[pagerState.currentPage.coerceIn(0, safeImages.lastIndex)]
 
-    var isTopLight by remember(currentItem.path) { mutableStateOf(false) }
+    val topLuminanceByPath = remember { androidx.compose.runtime.mutableStateMapOf<String, Boolean>() }
+    val isTopLight = topLuminanceByPath[currentItem.path] ?: false
 
     LaunchedEffect(currentItem.path) {
         onImageShown(currentItem)
-        isTopLight = withContext(Dispatchers.IO) {
-            try {
-                val file = File(currentItem.path)
-                val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
-                val bmp = BitmapFactory.decodeFile(file.absolutePath, opts)
-                if (bmp != null) {
-                    val width = bmp.width
-                    val topHeight = (bmp.height * 0.15f).toInt().coerceAtLeast(1)
-                    var totalLum = 0.0
-                    var count = 0
-                    val pixels = IntArray(width * topHeight)
-                    bmp.getPixels(pixels, 0, width, 0, 0, width, topHeight)
-                    for (color in pixels) {
-                        val r = (color shr 16) and 0xFF
-                        val g = (color shr 8) and 0xFF
-                        val b = color and 0xFF
-                        totalLum += (0.299 * r + 0.587 * g + 0.114 * b)
-                        count++
-                    }
-                    bmp.recycle()
-                    if (count > 0) (totalLum / count) > 130.0 else false
-                } else false
-            } catch (_: Exception) {
-                false
-            }
-        }
     }
 
     val timestampMillis = listOfNotNull(
@@ -174,7 +150,10 @@ fun ImageViewerScreen(
             val pageItem = safeImages[pageIndex]
             ZoomableImagePage(
                 item = pageItem,
-                onSingleTap = { chromeVisible = !chromeVisible }
+                onSingleTap = { chromeVisible = !chromeVisible },
+                onTopLuminanceEvaluated = { isLight ->
+                    topLuminanceByPath[pageItem.path] = isLight
+                }
             )
         }
 
@@ -389,7 +368,8 @@ fun ImageViewerScreen(
 @Composable
 private fun ZoomableImagePage(
     item: FileItem,
-    onSingleTap: () -> Unit
+    onSingleTap: () -> Unit,
+    onTopLuminanceEvaluated: (Boolean) -> Unit
 ) {
     var bitmap by remember(item.path) { mutableStateOf<Bitmap?>(null) }
     var dimensionsLabel by remember(item.path) { mutableStateOf<String?>(null) }
@@ -415,9 +395,29 @@ private fun ZoomableImagePage(
                     sample *= 2
                 }
                 val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                val decoded = BitmapFactory.decodeFile(file.absolutePath, opts)
+                val rawDecoded = BitmapFactory.decodeFile(file.absolutePath, opts)
+                val decoded = rawDecoded?.let { ThumbnailAndMetadataManager.applyExifOrientation(file, it) }
                 if (decoded != null) {
                     bitmap = decoded
+                    val step = (decoded.width / 64).coerceAtLeast(1)
+                    val topHeight = (decoded.height * 0.15f).toInt().coerceAtLeast(1)
+                    var totalLum = 0.0
+                    var count = 0
+                    var y = 0
+                    while (y < topHeight) {
+                        var x = 0
+                        while (x < decoded.width) {
+                            val color = decoded.getPixel(x, y)
+                            val r = (color shr 16) and 0xFF
+                            val g = (color shr 8) and 0xFF
+                            val b = color and 0xFF
+                            totalLum += (0.299 * r + 0.587 * g + 0.114 * b)
+                            count++
+                            x += step
+                        }
+                        y += step
+                    }
+                    onTopLuminanceEvaluated(if (count > 0) (totalLum / count) > 130.0 else false)
                 } else {
                     loadError = true
                 }

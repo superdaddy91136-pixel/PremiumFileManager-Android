@@ -108,6 +108,7 @@ fun VideoPlayerScreen(
     item: FileItem,
     initialPositionMs: Long,
     resumePlaybackEnabled: Boolean,
+    isInPipMode: Boolean = false,
     onSavePosition: (Long) -> Unit,
     onBack: () -> Unit,
     onShowDetails: (FileItem) -> Unit,
@@ -251,7 +252,7 @@ fun VideoPlayerScreen(
 
         // Custom Premium Overlay
         AnimatedVisibility(
-            visible = controlsVisible,
+            visible = controlsVisible && !isInPipMode,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
@@ -490,7 +491,7 @@ fun VideoPlayerScreen(
                         IconButton(
                             onClick = {
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                    val activity = context as? Activity
+                                    val activity = context.findActivity()
                                     val params = PictureInPictureParams.Builder()
                                         .setAspectRatio(Rational(16, 9))
                                         .build()

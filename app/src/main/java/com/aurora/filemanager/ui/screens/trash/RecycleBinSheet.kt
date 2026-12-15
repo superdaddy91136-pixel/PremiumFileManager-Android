@@ -162,12 +162,15 @@ fun RecycleBinSheet(
                     Text("Recycle Bin is empty", color = colors.textSecondary)
                 }
             } else {
+                val trashByTrashPath = remember(trashItems) {
+                    trashItems.associateBy { it.trashPath }
+                }
                 val fileItems = remember(trashItems) {
                     trashItems.map { item ->
                         val ext = item.originalName.substringAfterLast('.', "").lowercase()
                         val cat = FileCategory.fromFile(item.isDirectory, ext, null)
                         FileItem(
-                            id = item.originalPath,
+                            id = item.trashPath,
                             path = item.trashPath,
                             contentUri = null,
                             name = item.originalName,
@@ -191,7 +194,7 @@ fun RecycleBinSheet(
                         )
                     }
                 }
-                val groups = listOf(FileSectionGroup("Deleted Items", fileItems))
+                val groups = remember(fileItems) { listOf(FileSectionGroup("Deleted Items", fileItems)) }
 
                 GroupedFilesViewport(
                     groups = groups,
@@ -207,7 +210,7 @@ fun RecycleBinSheet(
                     listState = listState,
                     gridState = gridState,
                     overlayBadgeProvider = { fileItem ->
-                        val trash = trashItems.find { it.originalPath == fileItem.id || it.originalPath == fileItem.path }
+                        val trash = trashByTrashPath[fileItem.path]
                         if (trash != null) {
                             val thirtyDaysMs = 30L * 24 * 60 * 60 * 1000
                             val expiresAt = trash.deletedAtMillis + thirtyDaysMs
@@ -217,16 +220,13 @@ fun RecycleBinSheet(
                     },
                     overlayBadgeColorProvider = { Color.Red },
                     onFileClick = { item, _ ->
-                        val trash = trashItems.find { it.originalPath == item.id || it.originalPath == item.path }
-                        if (trash != null) contextMenuTarget = trash
+                        trashByTrashPath[item.path]?.let { contextMenuTarget = it }
                     },
                     onFileLongClick = { item ->
-                        val trash = trashItems.find { it.originalPath == item.id || it.originalPath == item.path }
-                        if (trash != null) contextMenuTarget = trash
+                        trashByTrashPath[item.path]?.let { contextMenuTarget = it }
                     },
                     onFileMoreClick = { item, _ ->
-                        val trash = trashItems.find { it.originalPath == item.id || it.originalPath == item.path }
-                        if (trash != null) contextMenuTarget = trash
+                        trashByTrashPath[item.path]?.let { contextMenuTarget = it }
                     }
                 )
             }

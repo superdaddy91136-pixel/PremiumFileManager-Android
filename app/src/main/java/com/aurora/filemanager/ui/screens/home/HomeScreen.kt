@@ -135,6 +135,7 @@ import com.aurora.filemanager.data.model.FileCategory
 import com.aurora.filemanager.data.model.FileItem
 import com.aurora.filemanager.data.model.ViewMode
 import com.aurora.filemanager.data.preferences.UserPreferences
+import com.aurora.filemanager.ui.components.AppIconPreviewBadge
 import com.aurora.filemanager.ui.components.AuroraAmbientBackground
 import com.aurora.filemanager.ui.components.FileGridCard
 import com.aurora.filemanager.ui.components.FileListRow
@@ -151,6 +152,7 @@ import com.aurora.filemanager.ui.theme.AuroraRadius
 import com.aurora.filemanager.ui.theme.AuroraTheme
 import com.aurora.filemanager.ui.viewmodel.FileManagerUiState
 import com.aurora.filemanager.ui.viewmodel.HomeSection
+import com.aurora.filemanager.util.AppIconPreset
 import com.aurora.filemanager.util.FileSectionGroup
 import com.aurora.filemanager.util.StorageAccessStatus
 import java.io.File
@@ -195,6 +197,8 @@ fun HomeScreen(
     onCleanerLookChange: (Boolean) -> Unit = {},
     onThemeModeChange: (ThemeMode) -> Unit = {},
     onAmoledModeChange: (Boolean) -> Unit = {},
+    activeAppIconPreset: AppIconPreset = AppIconPreset.DEFAULT,
+    onOpenAppIconPicker: () -> Unit = {},
     // Search callbacks
     onActivateSearch: (Boolean) -> Unit,
     onSearchQueryChange: (String) -> Unit,
@@ -291,7 +295,9 @@ fun HomeScreen(
                         cleanerLook = preferences.cleanerLook,
                         onCleanerLookChange = onCleanerLookChange,
                         showFileExtensions = preferences.showFileExtensions,
-                        onShowExtensionsChange = onShowExtensionsChange
+                        onShowExtensionsChange = onShowExtensionsChange,
+                        activeAppIconPreset = activeAppIconPreset,
+                        onOpenAppIconPicker = onOpenAppIconPicker
                     )
                 }
 
@@ -607,7 +613,9 @@ private fun MainGlassTopBar(
     cleanerLook: Boolean,
     onCleanerLookChange: (Boolean) -> Unit,
     showFileExtensions: Boolean,
-    onShowExtensionsChange: (Boolean) -> Unit
+    onShowExtensionsChange: (Boolean) -> Unit,
+    activeAppIconPreset: AppIconPreset,
+    onOpenAppIconPicker: () -> Unit
 ) {
     val colors = AuroraTheme.colors
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -680,7 +688,9 @@ private fun MainGlassTopBar(
                 onCleanerLookChange = onCleanerLookChange,
                 onShowExtensionsChange = onShowExtensionsChange,
                 onOpenSaved = onQuickHubClick,
-                onOpenRecycleBin = onOpenRecycleBinSheet
+                onOpenRecycleBin = onOpenRecycleBinSheet,
+                activeAppIconPreset = activeAppIconPreset,
+                onOpenAppIconPicker = onOpenAppIconPicker
             )
         }
     }
@@ -708,7 +718,9 @@ private fun StorageOverflowDropdownMenu(
     onCleanerLookChange: (Boolean) -> Unit,
     onShowExtensionsChange: (Boolean) -> Unit,
     onOpenSaved: () -> Unit,
-    onOpenRecycleBin: () -> Unit
+    onOpenRecycleBin: () -> Unit,
+    activeAppIconPreset: AppIconPreset,
+    onOpenAppIconPicker: () -> Unit
 ) {
     val colors = AuroraTheme.colors
     var page by remember(expanded) { mutableStateOf(StorageMenuPage.MAIN) }
@@ -999,6 +1011,47 @@ private fun StorageOverflowDropdownMenu(
                         checked = showFileExtensions,
                         onCheckedChange = onShowExtensionsChange
                     )
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    HorizontalDivider(color = colors.glassBorder)
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(AuroraRadius.Small)
+                            .clickable {
+                                onDismiss()
+                                onOpenAppIconPicker()
+                            }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AppIconPreviewBadge(
+                            preset = activeAppIconPreset,
+                            size = 26.dp
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "App Icon",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = colors.textPrimary,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = activeAppIconPreset.displayName,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Outlined.ChevronRight,
+                            contentDescription = null,
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
         }
@@ -1640,6 +1693,9 @@ internal fun GroupedFilesViewport(
     onFileMoreClick: (FileItem, Rect?) -> Unit
 ) {
     val colors = AuroraTheme.colors
+    val normalizedPlayingPath = remember(currentPlayingPath) {
+        currentPlayingPath?.let { File(it).absolutePath }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (viewMode == ViewMode.LIST) {
@@ -1664,7 +1720,7 @@ internal fun GroupedFilesViewport(
                         key = { it.path },
                         contentType = { it.category.name }
                     ) { item ->
-                        val isCurrentlyPlaying = currentPlayingPath != null && File(currentPlayingPath).absolutePath == File(item.path).absolutePath
+                        val isCurrentlyPlaying = normalizedPlayingPath != null && normalizedPlayingPath == item.path
                         FileListRow(
                             item = item,
                             isSelected = item.path in selectedPaths,
@@ -1713,7 +1769,7 @@ internal fun GroupedFilesViewport(
                         key = { it.path },
                         contentType = { it.category.name }
                     ) { item ->
-                        val isCurrentlyPlaying = currentPlayingPath != null && File(currentPlayingPath).absolutePath == File(item.path).absolutePath
+                        val isCurrentlyPlaying = normalizedPlayingPath != null && normalizedPlayingPath == item.path
                         FileGridCard(
                             item = item,
                             isSelected = item.path in selectedPaths,

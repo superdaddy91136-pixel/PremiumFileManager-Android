@@ -20,6 +20,46 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import java.io.IOException
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+
+internal object FolderViewModeCodec {
+    private const val V2_PREFIX = "v2:"
+
+    fun encode(map: Map<String, ViewMode>): String {
+        if (map.isEmpty()) return ""
+        return V2_PREFIX + map.entries.joinToString(";") { (path, mode) ->
+            val encodedPath = URLEncoder.encode(path, StandardCharsets.UTF_8.name())
+            "$encodedPath=${mode.name}"
+        }
+    }
+
+    fun decode(raw: String): Map<String, ViewMode> {
+        if (raw.isBlank()) return emptyMap()
+        val map = mutableMapOf<String, ViewMode>()
+        val isV2 = raw.startsWith(V2_PREFIX)
+        val payload = if (isV2) raw.removePrefix(V2_PREFIX) else raw
+        payload.split(";").forEach { entry ->
+            val sepIdx = entry.lastIndexOf('=')
+            if (sepIdx > 0 && sepIdx < entry.lastIndex) {
+                val keyPart = entry.substring(0, sepIdx)
+                val valPart = entry.substring(sepIdx + 1)
+                val decodedKey = if (isV2) {
+                    runCatching { URLDecoder.decode(keyPart, StandardCharsets.UTF_8.name()) }.getOrNull()
+                } else {
+                    keyPart
+                }
+                if (decodedKey != null) {
+                    runCatching {
+                        map[decodedKey] = ViewMode.valueOf(valPart)
+                    }
+                }
+            }
+        }
+        return map
+    }
+}
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "aurora_user_prefs")
 
@@ -83,21 +123,7 @@ class UserPreferencesRepository(private val context: Context) {
                 recentsViewMode = runCatching {
                     ViewMode.valueOf(prefs[Keys.RECENTS_VIEW_MODE] ?: ViewMode.LIST.name)
                 }.getOrDefault(ViewMode.LIST),
-                folderViewModes = run {
-                    val raw = prefs[Keys.FOLDER_VIEW_MODES] ?: ""
-                    val map = mutableMapOf<String, ViewMode>()
-                    if (raw.isNotBlank()) {
-                        raw.split(";").forEach { entry ->
-                            val parts = entry.split("=")
-                            if (parts.size == 2) {
-                                runCatching {
-                                    map[parts[0]] = ViewMode.valueOf(parts[1])
-                                }
-                            }
-                        }
-                    }
-                    map
-                },
+                folderViewModes = FolderViewModeCodec.decode(prefs[Keys.FOLDER_VIEW_MODES] ?: ""),
                 gridColumns = (prefs[Keys.GRID_COLUMNS] ?: 3).coerceIn(2, 5),
                 recentsSortField = runCatching {
                     SortField.valueOf(prefs[Keys.RECENTS_SORT_FIELD] ?: SortField.DATE_ADDED.name)
@@ -144,18 +170,9 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun setFolderViewMode(folderPath: String, mode: ViewMode) {
         context.dataStore.edit { prefs ->
-            val currentRaw = prefs[Keys.FOLDER_VIEW_MODES] ?: ""
-            val map = mutableMapOf<String, ViewMode>()
-            if (currentRaw.isNotBlank()) {
-                currentRaw.split(";").forEach { entry ->
-                    val parts = entry.split("=")
-                    if (parts.size == 2) {
-                        runCatching { map[parts[0]] = ViewMode.valueOf(parts[1]) }
-                    }
-                }
-            }
+            val map = FolderViewModeCodec.decode(prefs[Keys.FOLDER_VIEW_MODES] ?: "").toMutableMap()
             map[folderPath] = mode
-            prefs[Keys.FOLDER_VIEW_MODES] = map.entries.joinToString(";") { "${it.key}=${it.value.name}" }
+            prefs[Keys.FOLDER_VIEW_MODES] = FolderViewModeCodec.encode(map)
         }
     }
 

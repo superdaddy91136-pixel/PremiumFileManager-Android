@@ -51,9 +51,10 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
 import android.os.FileObserver
+import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -61,10 +62,10 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 enum class HomeSection(val title: String) {
@@ -147,9 +148,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     val preferencesFlow: StateFlow<UserPreferences> = prefsRepo.preferencesFlow
         .stateIn(
-            viewModelScope, 
-            SharingStarted.Eagerly, 
-            runCatching { kotlinx.coroutines.runBlocking { prefsRepo.preferencesFlow.first() } }.getOrDefault(UserPreferences())
+            viewModelScope,
+            SharingStarted.Eagerly,
+            UserPreferences()
         )
 
     val favoritesFlow: StateFlow<List<FavoriteEntity>> = repository.favoritesFlow
@@ -209,6 +210,9 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
     private var searchJob: Job? = null
     private var activeOperationJob: Job? = null
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var hasSyncedInitialSection = false
+    private var hasUserChangedSection = false
 
     private var externalChangeRefreshJob: Job? = null
     private val refreshDelayMs = 1500L
@@ -286,6 +290,8 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         super.onCleared()
         auroraApp.contentResolver.unregisterContentObserver(mediaStoreObserver)
         directoryObserver?.stopWatching()
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+        controllerFuture = null
     }
 
     init {
@@ -299,15 +305,20 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch { repository.cleanupExpiredTrash() }
         viewModelScope.launch {
             preferencesFlow.collect { prefs ->
+                if (!hasSyncedInitialSection && !hasUserChangedSection) {
+                    _uiState.update { it.copy(currentSection = prefs.lastSelectedSection) }
+                    hasSyncedInitialSection = true
+                }
                 recomputeSortedAndGroupedLists(prefs)
             }
         }
 
         val sessionToken = SessionToken(application, ComponentName(application, AudioPlaybackService::class.java))
-        val controllerFuture = MediaController.Builder(application, sessionToken).buildAsync()
-        controllerFuture.addListener({
+        val future = MediaController.Builder(application, sessionToken).buildAsync()
+        controllerFuture = future
+        future.addListener({
             runCatching {
-                val controller = controllerFuture.get()
+                val controller = future.get()
                 _mediaController.value = controller
                 attachControllerListener(controller)
             }
@@ -363,6 +374,7 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun selectHomeSection(section: HomeSection) {
+        hasUserChangedSection = true
         _uiState.update { it.copy(currentSection = section) }
         viewModelScope.launch { prefsRepo.setLastSelectedSection(section) }
     }
@@ -593,6 +605,23 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
 
         activeOperationJob?.cancel()
         activeOperationJob = viewModelScope.launch {
+            if (conflictStrategy == null) {
+                val conflicts = repository.detectConflicts(cb.items, destDir)
+                if (conflicts.isNotEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            pendingConflict = PendingPasteConflict(
+                                sourceItems = cb.items,
+                                destinationDir = destDir,
+                                isMove = cb.isMoveOperation,
+                                conflictingNames = conflicts
+                            )
+                        )
+                    }
+                    return@launch
+                }
+            }
+
             val result = repository.copyOrMoveFiles(
                 sourceItems = cb.items,
                 destinationDir = destDir,
@@ -771,9 +800,11 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
                 }
             }
             FileCategory.VIDEO -> {
-                val savedPos = runBlocking { repository.getSavedVideoPlaybackPosition(item.path) }
-                _uiState.update {
-                    it.copy(activeViewer = ActiveViewerRoute.VideoPlayer(item, savedPos))
+                viewModelScope.launch {
+                    val savedPos = repository.getSavedVideoPlaybackPosition(item.path)
+                    _uiState.update {
+                        it.copy(activeViewer = ActiveViewerRoute.VideoPlayer(item, savedPos))
+                    }
                 }
             }
             FileCategory.AUDIO -> {
@@ -833,9 +864,20 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun handleExternalViewUri(uri: Uri, mimeTypeHint: String?, onFallback: (FileItem) -> Unit) {
+        viewModelScope.launch {
+            val resolved = repository.resolveExternalUriToFileItem(uri, mimeTypeHint)
+            if (resolved != null) {
+                openFileItem(resolved, listOf(resolved), onFallback)
+            } else {
+                _toastMessages.tryEmit("Unable to open external file")
+            }
+        }
+    }
+
     fun closeActiveViewer() {
-        if (_uiState.value.activeViewer is ActiveViewerRoute.AudioPlayer) {
-            // Keep background playback running when backing out of AudioPlayerScreen.
+        if (_uiState.value.activeViewer is ActiveViewerRoute.AudioPlayer && !preferencesFlow.value.backgroundAudioPlayback) {
+            _mediaController.value?.pause()
         }
         _uiState.update { it.copy(activeViewer = ActiveViewerRoute.None) }
     }
@@ -1011,7 +1053,12 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
             _uiState.update { it.copy(isAnalyzingStorage = true) }
             val filesResult = repository.loadRecentsFeed(showHidden = true, limit = Int.MAX_VALUE, forceRefresh = false)
             val files = filesResult.getOrDefault(emptyList())
-            val report = StorageAnalyzer.analyzeAccessibleFiles(files, includeDuplicateScan = true)
+            val report = StorageAnalyzer.analyzeAccessibleFiles(
+                allAccessibleFiles = files,
+                includeDuplicateScan = true,
+                cachedHashProvider = repository::getCachedSha256,
+                onHashComputed = repository::saveCachedSha256
+            )
             _uiState.update { it.copy(isAnalyzingStorage = false, storageAnalysisReport = report) }
         }
     }
@@ -1045,8 +1092,10 @@ class FileManagerViewModel(application: Application) : AndroidViewModel(applicat
         deleteFileItems(items, permanently)
     }
 
-    fun computeSize(item: FileItem): Long {
-        return if (item.isDirectory) repository.computeDirectorySizeBounded(File(item.path)) else item.sizeBytes
+    suspend fun computeItemsTotalSize(items: List<FileItem>): Long = withContext(Dispatchers.IO) {
+        items.sumOf { item ->
+            if (item.isDirectory) repository.computeDirectorySizeBounded(File(item.path)) else item.sizeBytes
+        }
     }
 
     fun resolvePendingConflict(strategy: ConflictStrategy) {

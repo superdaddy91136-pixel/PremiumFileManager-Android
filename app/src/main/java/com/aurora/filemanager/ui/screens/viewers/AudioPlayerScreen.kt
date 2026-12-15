@@ -72,7 +72,6 @@ import androidx.compose.ui.unit.dp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import com.aurora.filemanager.data.model.FileItem
-import com.aurora.filemanager.ui.components.FileContextualMenuSheet
 import com.aurora.filemanager.ui.components.GlassSurface
 import com.aurora.filemanager.ui.theme.AuroraPalette
 import com.aurora.filemanager.ui.theme.AuroraRadius
@@ -100,11 +99,7 @@ fun AudioPlayerScreen(
     onTrackShown: (FileItem) -> Unit,
     onShare: (FileItem) -> Unit,
     onToggleFavorite: (FileItem) -> Unit,
-    onDelete: (FileItem) -> Unit,
-    onCopy: (FileItem) -> Unit,
-    onMove: (FileItem) -> Unit,
-    onShowDetails: (FileItem) -> Unit,
-    onOpenWithExternal: (FileItem) -> Unit,
+    onShowMore: (FileItem) -> Unit,
     onBack: () -> Unit
 ) {
     val safeQueue = if (queue.isEmpty()) return else queue
@@ -119,7 +114,6 @@ fun AudioPlayerScreen(
     var shuffleEnabled by remember { mutableStateOf(false) }
     var repeatMode by remember { mutableIntStateOf(Player.REPEAT_MODE_OFF) }
     var showQueue by remember { mutableStateOf(false) }
-    var showContextMenu by remember { mutableStateOf(false) }
 
     val currentTrack = safeQueue[currentIndex.coerceIn(0, safeQueue.lastIndex)]
     var artworkBitmap by remember(currentTrack.path) { mutableStateOf<Bitmap?>(null) }
@@ -206,28 +200,6 @@ fun AudioPlayerScreen(
 
     val playbackAccent = if (dynamicTheme.isDefault) Color(0xFFFF3B30) else accentColor
 
-    if (showContextMenu) {
-        FileContextualMenuSheet(
-            item = currentTrack,
-            onOpen = {},
-            onOpenWithExternal = { onOpenWithExternal(currentTrack) },
-            onInspectArchive = null,
-            onCompressToZip = {},
-            onInstallApk = null,
-            onToggleFavorite = { onToggleFavorite(currentTrack) },
-            onTogglePinned = {},
-            onShare = { onShare(currentTrack) },
-            onRename = {},
-            onCopy = { onCopy(currentTrack) },
-            onCutMove = { onMove(currentTrack) },
-            onOpenContainingFolder = null,
-            onViewDetails = { onShowDetails(currentTrack) },
-            onDelete = { onDelete(currentTrack) },
-            onDeletePermanently = { /* Optional, standard delete uses trash */ },
-            onDismiss = { showContextMenu = false }
-        )
-    }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -301,7 +273,7 @@ fun AudioPlayerScreen(
                         )
                     }
                     // Three-dot overflow menu
-                    IconButton(onClick = { showContextMenu = true }) {
+                    IconButton(onClick = { onShowMore(currentTrack) }) {
                         Icon(
                             imageVector = Icons.Outlined.MoreVert,
                             contentDescription = "More file options",

@@ -118,7 +118,12 @@ class FileRepository(
             val favoritePaths = dao.getAllFavoritePaths().toSet()
             val pinnedPaths = dao.getPinnedPaths().toSet()
             val pathsToLookup = filtered.map { it.absolutePath }
-            val discoveredMap = dao.getDiscoveredFiles(pathsToLookup.take(900)).associateBy { it.path }
+            val discoveredMap = HashMap<String, DiscoveredFileEntity>(pathsToLookup.size)
+            pathsToLookup.chunked(800).forEach { chunk ->
+                dao.getDiscoveredFiles(chunk).forEach { entity ->
+                    discoveredMap[entity.path] = entity
+                }
+            }
             val now = System.currentTimeMillis()
             val newlyDiscovered = mutableListOf<DiscoveredFileEntity>()
 
@@ -488,9 +493,7 @@ class FileRepository(
             id = file.absolutePath,
             name = file.name.ifEmpty { file.absolutePath },
             path = file.absolutePath,
-            contentUri = runCatching {
-                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-            }.getOrNull(),
+            contentUri = null, // Generated lazily via FileProvider only when sharing/opening externally
             isDirectory = isDir,
             sizeBytes = if (isDir) 0L else file.length(),
             extension = ext,
@@ -1208,6 +1211,135 @@ class FileRepository(
     suspend fun deleteItems(items: List<FileItem>): OperationResult = deleteFiles(items)
     suspend fun getSavedVideoPlaybackPosition(path: String): Long = getSavedPlaybackPosition(path)
     suspend fun recordMediaOpened(item: FileItem) = recordFileOpened(item)
+
+    suspend fun getCachedSha256(item: FileItem): String? = withContext(Dispatchers.IO) {
+        val record = dao.getDiscoveredFile(item.path) ?: return@withContext null
+        if (record.lastSeenModifiedMillis == item.timestamps.lastModifiedMillis) {
+            record.cachedSha256
+        } else {
+            null
+        }
+    }
+
+    suspend fun saveCachedSha256(item: FileItem, sha256: String) = withContext(Dispatchers.IO) {
+        val existing = dao.getDiscoveredFile(item.path)
+        if (existing == null) {
+            dao.insertDiscoveredFilesIgnore(
+                listOf(
+                    DiscoveredFileEntity(
+                        path = item.path,
+                        firstDiscoveredAtMillis = item.timestamps.primaryAddedOrDiscoveredMillis,
+                        lastSeenModifiedMillis = item.timestamps.lastModifiedMillis,
+                        cachedSha256 = sha256
+                    )
+                )
+            )
+        } else {
+            dao.updateCachedHash(item.path, sha256, item.timestamps.lastModifiedMillis)
+        }
+    }
+
+    /**
+     * Resolves an incoming ACTION_VIEW [uri] (`file://` or `content://`) to an accessible [FileItem].
+     * For `content://` URIs whose filesystem path is not directly readable, caches a temporary
+     * local copy under `cacheDir/external_preview` so built-in viewers can open it offline.
+     */
+    suspend fun resolveExternalUriToFileItem(uri: Uri, mimeTypeHint: String?): FileItem? = withContext(Dispatchers.IO) {
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            val filePath = uri.path ?: return@withContext null
+            val file = File(filePath)
+            if (!file.exists() || !file.canRead()) return@withContext null
+            val favs = dao.getAllFavoritePaths().toSet()
+            val pins = dao.getPinnedPaths().toSet()
+            return@withContext mapFileToFileItem(file, favs, pins, dao.getDiscoveredFile(file.absolutePath), null)
+        }
+
+        if (uri.scheme.equals("content", ignoreCase = true)) {
+            // Try resolving direct path via MediaStore _DATA if available and readable
+            val directPath = runCatching {
+                context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DATA), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+                        if (idx >= 0) cursor.getString(idx) else null
+                    } else null
+                }
+            }.getOrNull()
+
+            if (!directPath.isNullOrBlank()) {
+                val directFile = File(directPath)
+                if (directFile.exists() && directFile.canRead()) {
+                    val favs = dao.getAllFavoritePaths().toSet()
+                    val pins = dao.getPinnedPaths().toSet()
+                    return@withContext mapFileToFileItem(directFile, favs, pins, dao.getDiscoveredFile(directFile.absolutePath), null)
+                }
+            }
+
+            // Fallback: stream content URI into app cache directory for safe local preview
+            val resolvedMime = mimeTypeHint?.takeIf { it.isNotBlank() && it != "*/*" }
+                ?: context.contentResolver.getType(uri)
+                ?: "application/octet-stream"
+            var displayName: String? = null
+            runCatching {
+                context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) displayName = cursor.getString(idx)
+                    }
+                }
+            }
+            val extFromMime = MimeTypeMap.getSingleton().getExtensionFromMimeType(resolvedMime)
+            val safeName = (displayName ?: "shared_file${if (!extFromMime.isNullOrBlank()) ".$extFromMime" else ""}")
+                .replace(Regex("[/\\\\]"), "_")
+                .ifBlank { "shared_file" }
+
+            val cacheRoot = File(context.cacheDir, "external_preview").apply { mkdirs() }
+            // Keep cache bounded by removing stale preview files older than 24h
+            val staleCutoff = System.currentTimeMillis() - 24L * 60 * 60 * 1000
+            cacheRoot.listFiles()?.forEach { old ->
+                if (old.lastModified() < staleCutoff) old.delete()
+            }
+            val destFile = File(cacheRoot, "${System.currentTimeMillis()}_$safeName")
+            val copied = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    BufferedOutputStream(FileOutputStream(destFile), 32 * 1024).use { output ->
+                        val buf = ByteArray(32 * 1024)
+                        var read: Int
+                        while (input.read(buf).also { read = it } != -1) {
+                            output.write(buf, 0, read)
+                        }
+                    }
+                }
+                destFile.exists() && destFile.length() > 0L
+            }.getOrDefault(false)
+
+            if (!copied) {
+                runCatching { destFile.delete() }
+                return@withContext null
+            }
+
+            val ext = destFile.extension.lowercase(Locale.ROOT)
+            val category = FileCategory.fromFile(false, ext, resolvedMime)
+            val now = System.currentTimeMillis()
+            return@withContext FileItem(
+                id = destFile.absolutePath,
+                name = safeName,
+                path = destFile.absolutePath,
+                contentUri = uri,
+                isDirectory = false,
+                sizeBytes = destFile.length(),
+                extension = ext,
+                mimeType = resolvedMime,
+                category = category,
+                timestamps = FileTimestamps(
+                    primaryAddedOrDiscoveredMillis = now,
+                    primaryAddedSource = TimestampKind.FIRST_DISCOVERED_LOCAL,
+                    creationTimeMillis = null,
+                    lastModifiedMillis = now
+                )
+            )
+        }
+        return@withContext null
+    }
 
     suspend fun searchFiles(
         query: String,

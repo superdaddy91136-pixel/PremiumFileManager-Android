@@ -8,6 +8,10 @@ import com.aurora.filemanager.data.model.GroupingMode
 import com.aurora.filemanager.data.model.SortField
 import com.aurora.filemanager.data.model.SortOrder
 import com.aurora.filemanager.data.model.TimestampKind
+import com.aurora.filemanager.data.model.ViewMode
+import com.aurora.filemanager.data.preferences.FolderViewModeCodec
+import com.aurora.filemanager.util.AppIconManager
+import com.aurora.filemanager.util.AppIconPreset
 import com.aurora.filemanager.util.FileSorterAndFilter
 import com.aurora.filemanager.util.StorageAnalyzer
 import com.aurora.filemanager.util.ZipManager
@@ -249,5 +253,67 @@ class FileManagerCoreUnitTest {
         assertTrue(group.files.any { it.path == dup1.absolutePath })
         assertTrue(group.files.any { it.path == dup2.absolutePath })
         assertFalse(group.files.any { it.path == sameNameDifferentContent.absolutePath })
+    }
+
+    @Test
+    fun `StorageAnalyzer reuses cached SHA-256 hashes and persists newly computed hashes`() = runTest {
+        val dir = tempFolder.newFolder("hash_cache")
+        val payload = "X".repeat(8192)
+        val f1 = File(dir, "copy1.bin").apply { writeText(payload) }
+        val f2 = File(dir, "copy2.bin").apply { writeText(payload) }
+        val items = listOf(f1, f2).map {
+            sampleItem(name = it.name, sizeBytes = it.length(), pathOverride = it.absolutePath)
+        }
+
+        val persisted = mutableMapOf<String, String>()
+        val firstRun = StorageAnalyzer.findExactDuplicates(
+            files = items,
+            cachedHashProvider = { persisted[it.path] },
+            onHashComputed = { item, hash -> persisted[item.path] = hash }
+        )
+        assertEquals(1, firstRun.size)
+        assertEquals(2, persisted.size)
+
+        var recomputedCount = 0
+        val secondRun = StorageAnalyzer.findExactDuplicates(
+            files = items,
+            cachedHashProvider = { persisted[it.path] },
+            onHashComputed = { _, _ -> recomputedCount++ }
+        )
+        assertEquals(1, secondRun.size)
+        assertEquals(0, recomputedCount)
+    }
+
+    @Test
+    fun `FolderViewModeCodec safely encodes special characters and decodes legacy format`() {
+        val input = mapOf(
+            "/storage/emulated/0/My;Folder=100%" to ViewMode.GRID,
+            "/storage/emulated/0/Downloads/東京" to ViewMode.LIST
+        )
+        val encoded = FolderViewModeCodec.encode(input)
+        val decoded = FolderViewModeCodec.decode(encoded)
+        assertEquals(input, decoded)
+
+        val legacyRaw = "/storage/emulated/0/DCIM=GRID;trash=LIST"
+        val legacyDecoded = FolderViewModeCodec.decode(legacyRaw)
+        assertEquals(ViewMode.GRID, legacyDecoded["/storage/emulated/0/DCIM"])
+        assertEquals(ViewMode.LIST, legacyDecoded["trash"])
+    }
+
+    @Test
+    fun `AppIconPreset entries are unique and resolve manifest namespace across debug and release packages`() {
+        val presets = AppIconPreset.entries
+        assertEquals(14, presets.size)
+        assertEquals(presets.size, presets.map { it.id }.toSet().size)
+        assertEquals(presets.size, presets.map { it.aliasName }.toSet().size)
+
+        assertEquals(
+            "com.aurora.filemanager.LauncherWinter",
+            AppIconManager.fullClassNameFor(AppIconPreset.WINTER)
+        )
+        assertEquals(
+            "com.aurora.filemanager.LauncherDefault",
+            AppIconManager.fullClassNameFor(AppIconPreset.DEFAULT)
+        )
     }
 }

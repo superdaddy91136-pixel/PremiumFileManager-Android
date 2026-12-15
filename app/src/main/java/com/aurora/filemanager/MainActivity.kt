@@ -1,7 +1,11 @@
 package com.aurora.filemanager
 
+import android.app.PictureInPictureParams
 import android.content.Intent
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -26,6 +30,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.aurora.filemanager.data.model.FileItem
 import com.aurora.filemanager.data.model.ViewMode
+import com.aurora.filemanager.ui.components.AppIconPickerBottomSheet
 import com.aurora.filemanager.ui.components.ConfirmDeleteDialog
 import com.aurora.filemanager.ui.components.ConflictResolutionDialog
 import com.aurora.filemanager.ui.components.FileContextualMenuSheet
@@ -49,6 +54,7 @@ import com.aurora.filemanager.ui.theme.AuroraFileManagerTheme
 import com.aurora.filemanager.ui.viewmodel.ActiveViewerRoute
 import com.aurora.filemanager.ui.viewmodel.FileManagerViewModel
 import com.aurora.filemanager.ui.viewmodel.HomeSection
+import com.aurora.filemanager.util.AppIconManager
 import com.aurora.filemanager.util.StoragePermissionHelper
 import java.io.File
 
@@ -60,39 +66,88 @@ data class ContextMenuTarget(
 class MainActivity : ComponentActivity() {
 
     private val viewModel: FileManagerViewModel by viewModels { FileManagerViewModel.Factory }
+    private var isInPipMode by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        val preferences = viewModel.preferencesFlow.value
-        
-        // Dynamically set window background to match the saved theme to prevent any XML-theme bleed-through
-        val isSystemDark = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
-        val windowBgColor = when {
-            preferences.themeMode == com.aurora.filemanager.ui.theme.ThemeMode.LIGHT || 
-            (preferences.themeMode == com.aurora.filemanager.ui.theme.ThemeMode.SYSTEM && !isSystemDark) -> {
-                android.graphics.Color.parseColor("#FFF3F6FA") // AlabasterBg
-            }
-            preferences.amoledMode -> android.graphics.Color.BLACK
-            else -> android.graphics.Color.parseColor("#FF080A0F") // MatteObsidian
+        if (savedInstanceState == null) {
+            handleIncomingViewIntent(intent)
         }
-        window.decorView.setBackgroundColor(windowBgColor)
 
         setContent {
             val statePreferences by viewModel.preferencesFlow.collectAsState()
+            val isSystemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+            LaunchedEffect(statePreferences.themeMode, statePreferences.amoledMode, isSystemDark) {
+                val windowBgColor = when {
+                    statePreferences.themeMode == com.aurora.filemanager.ui.theme.ThemeMode.LIGHT ||
+                        (statePreferences.themeMode == com.aurora.filemanager.ui.theme.ThemeMode.SYSTEM && !isSystemDark) -> {
+                        android.graphics.Color.parseColor("#FFF3F6FA") // AlabasterBg
+                    }
+                    statePreferences.amoledMode -> android.graphics.Color.BLACK
+                    else -> android.graphics.Color.parseColor("#FF080A0F") // MatteObsidian
+                }
+                window.decorView.setBackgroundColor(windowBgColor)
+            }
+
             AuroraFileManagerTheme(
                 themeMode = statePreferences.themeMode,
                 amoledMode = statePreferences.amoledMode
             ) {
-                AuroraFileManagerApp(viewModel = viewModel)
+                AuroraFileManagerApp(
+                    viewModel = viewModel,
+                    isInPipMode = isInPipMode
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingViewIntent(intent)
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPipMode = isInPictureInPictureMode
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            viewModel.uiState.value.activeViewer is ActiveViewerRoute.VideoPlayer
+        ) {
+            runCatching {
+                val params = PictureInPictureParams.Builder()
+                    .setAspectRatio(Rational(16, 9))
+                    .build()
+                enterPictureInPictureMode(params)
+            }
+        }
+    }
+
+    private fun handleIncomingViewIntent(incomingIntent: Intent?) {
+        if (incomingIntent?.action != Intent.ACTION_VIEW) return
+        val dataUri = incomingIntent.data ?: return
+        viewModel.handleExternalViewUri(dataUri, incomingIntent.type) { fallbackItem ->
+            val openIntent = viewModel.buildOpenWithIntent(fallbackItem)
+            if (openIntent != null) {
+                runCatching { startActivity(Intent.createChooser(openIntent, "Open with")) }
             }
         }
     }
 }
 
 @Composable
-fun AuroraFileManagerApp(viewModel: FileManagerViewModel) {
+fun AuroraFileManagerApp(
+    viewModel: FileManagerViewModel,
+    isInPipMode: Boolean = false
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -109,6 +164,8 @@ fun AuroraFileManagerApp(viewModel: FileManagerViewModel) {
 
     // Modal & Dialog States
     var showViewSortSheet by remember { mutableStateOf(false) }
+    var showAppIconSheet by remember { mutableStateOf(false) }
+    var activeAppIconPreset by remember { mutableStateOf(AppIconManager.getActivePreset(context)) }
     var showQuickHubSheet by remember { mutableStateOf(false) }
     var showRecycleBinSheet by remember { mutableStateOf(false) }
     var contextMenuTarget by remember { mutableStateOf<ContextMenuTarget?>(null) }
@@ -192,6 +249,7 @@ fun AuroraFileManagerApp(viewModel: FileManagerViewModel) {
         renameTarget != null ||
         deleteConfirmationTargets != null ||
         showViewSortSheet ||
+        showAppIconSheet ||
         showQuickHubSheet ||
         showRecycleBinSheet ||
         zipCreationTargets != null ||
@@ -245,6 +303,8 @@ fun AuroraFileManagerApp(viewModel: FileManagerViewModel) {
                         onCleanerLookChange = viewModel::setCleanerLook,
                         onThemeModeChange = viewModel::setThemeMode,
                         onAmoledModeChange = viewModel::setAmoledMode,
+                        activeAppIconPreset = activeAppIconPreset,
+                        onOpenAppIconPicker = { showAppIconSheet = true },
                     onActivateSearch = viewModel::setSearchActive,
                     onSearchQueryChange = viewModel::updateSearchQuery,
                     onToggleSearchCurrentFolder = viewModel::toggleSearchScopeCurrentFolder,
@@ -334,6 +394,7 @@ fun AuroraFileManagerApp(viewModel: FileManagerViewModel) {
                     item = route.item,
                     initialPositionMs = route.savedPositionMs,
                     resumePlaybackEnabled = preferences.resumeMediaPlayback,
+                    isInPipMode = isInPipMode,
                     onSavePosition = { posMs ->
                         viewModel.saveVideoPlaybackPosition(route.item.path, posMs)
                     },
@@ -364,19 +425,7 @@ fun AuroraFileManagerApp(viewModel: FileManagerViewModel) {
                         )
                     },
                     onToggleFavorite = viewModel::toggleFavorite,
-                    onDelete = { item -> 
-                        isPermanentDeleteRequest = false
-                        deleteConfirmationTargets = listOf(item) 
-                    },
-                    onCopy = { item -> viewModel.stageToClipboard(listOf(item), isMove = false) },
-                    onMove = { item -> viewModel.stageToClipboard(listOf(item), isMove = true) },
-                    onShowDetails = { item -> detailsTarget = item },
-                    onOpenWithExternal = { item ->
-                        launchSafeExternalIntent(
-                            viewModel.buildOpenWithIntent(item),
-                            "No installed app found"
-                        )
-                    },
+                    onShowMore = { item -> contextMenuTarget = ContextMenuTarget(item, null) },
                     onBack = viewModel::closeActiveViewer
                 )
             }
@@ -475,7 +524,28 @@ fun AuroraFileManagerApp(viewModel: FileManagerViewModel) {
             onCleanerLookChange = viewModel::setCleanerLook,
             onThemeModeChange = viewModel::setThemeMode,
             onAmoledModeChange = viewModel::setAmoledMode,
+            activeAppIconPreset = activeAppIconPreset,
+            onOpenAppIconPicker = { showAppIconSheet = true },
             onDismiss = { showViewSortSheet = false }
+        )
+    }
+
+    if (showAppIconSheet) {
+        AppIconPickerBottomSheet(
+            activePreset = activeAppIconPreset,
+            onSelectPreset = { preset ->
+                val changed = AppIconManager.applyPreset(context, preset)
+                activeAppIconPreset = preset
+                showAppIconSheet = false
+                if (changed) {
+                    Toast.makeText(
+                        context,
+                        "App icon changed to '${preset.displayName}'. Launcher may take a moment to update.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            },
+            onDismiss = { showAppIconSheet = false }
         )
     }
 
@@ -515,18 +585,20 @@ fun AuroraFileManagerApp(viewModel: FileManagerViewModel) {
         FileContextualMenuSheet(
             item = targetItem,
             anchorRect = target.anchorRect,
-            onOpen = {
-                viewModel.openFileItem(
-                    item = targetItem,
-                    contextSiblingList = uiState.storageRawItems.ifEmpty { uiState.recentsRawItems },
-                    onExternalOpenFallback = { extTarget ->
-                        launchSafeExternalIntent(
-                            viewModel.buildOpenWithIntent(extTarget),
-                            "No app available to open '${extTarget.name}'"
-                        )
-                    }
-                )
-            },
+            onOpen = if (uiState.activeViewer is ActiveViewerRoute.None) {
+                {
+                    viewModel.openFileItem(
+                        item = targetItem,
+                        contextSiblingList = uiState.storageRawItems.ifEmpty { uiState.recentsRawItems },
+                        onExternalOpenFallback = { extTarget ->
+                            launchSafeExternalIntent(
+                                viewModel.buildOpenWithIntent(extTarget),
+                                "No app available to open '${extTarget.name}'"
+                            )
+                        }
+                    )
+                }
+            } else null,
             onOpenWithExternal = {
                 launchSafeExternalIntent(
                     viewModel.buildOpenWithIntent(targetItem),
@@ -669,7 +741,14 @@ fun AuroraFileManagerApp(viewModel: FileManagerViewModel) {
     }
 
     deleteConfirmationTargets?.let { targets ->
-        val isOversized = targets.sumOf { if (it.isDirectory) viewModel.computeSize(it) else it.sizeBytes } > 1024L * 1024 * 1024 // 1GB
+        var isOversized by remember(targets) {
+            mutableStateOf(targets.sumOf { if (it.isDirectory) 0L else it.sizeBytes } > 1024L * 1024 * 1024)
+        }
+        LaunchedEffect(targets) {
+            if (targets.any { it.isDirectory }) {
+                isOversized = viewModel.computeItemsTotalSize(targets) > 1024L * 1024 * 1024
+            }
+        }
         ConfirmDeleteDialog(
             items = targets,
             isPermanent = isPermanentDeleteRequest,
@@ -677,7 +756,9 @@ fun AuroraFileManagerApp(viewModel: FileManagerViewModel) {
             onConfirmDelete = { permanently ->
                 val toDelete = targets
                 deleteConfirmationTargets = null
-                if (uiState.activeViewer is ActiveViewerRoute.ImageViewer) {
+                if (uiState.activeViewer is ActiveViewerRoute.ImageViewer ||
+                    uiState.activeViewer is ActiveViewerRoute.AudioPlayer
+                ) {
                     viewModel.closeActiveViewer()
                 }
                 viewModel.deleteItems(toDelete, permanently)

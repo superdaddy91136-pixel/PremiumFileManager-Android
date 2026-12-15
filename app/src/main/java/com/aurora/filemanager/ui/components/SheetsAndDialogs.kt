@@ -46,6 +46,7 @@ import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Android
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentCut
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -104,6 +105,7 @@ import com.aurora.filemanager.ui.theme.AuroraPalette
 import com.aurora.filemanager.ui.theme.AuroraRadius
 import com.aurora.filemanager.ui.theme.AuroraTheme
 import com.aurora.filemanager.ui.theme.ThemeMode
+import com.aurora.filemanager.util.AppIconPreset
 import com.aurora.filemanager.util.ThumbnailAndMetadataManager
 
 /**
@@ -133,6 +135,8 @@ fun ViewAndSortBottomSheet(
     onCleanerLookChange: (Boolean) -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
     onAmoledModeChange: (Boolean) -> Unit = {},
+    activeAppIconPreset: AppIconPreset = AppIconPreset.DEFAULT,
+    onOpenAppIconPicker: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val colors = AuroraTheme.colors
@@ -342,6 +346,44 @@ fun ViewAndSortBottomSheet(
                 checked = amoledMode,
                 onCheckedChange = onAmoledModeChange
             )
+
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(AuroraRadius.Medium)
+                    .background(colors.glassSurface)
+                    .border(1.dp, colors.glassBorder, AuroraRadius.Medium)
+                    .clickable {
+                        onDismiss()
+                        onOpenAppIconPicker()
+                    }
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AppIconPreviewBadge(
+                    preset = activeAppIconPreset,
+                    size = 38.dp
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Custom App Icon",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.textPrimary
+                    )
+                    Text(
+                        text = activeAppIconPreset.displayName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                }
+                Icon(
+                    imageVector = Icons.Outlined.ChevronRight,
+                    contentDescription = "Choose app icon",
+                    tint = colors.textSecondary
+                )
+            }
         }
     }
 }
@@ -439,7 +481,7 @@ class AnchoredPopupPositionProvider(
 fun FileContextualMenuSheet(
     item: FileItem,
     anchorRect: Rect? = null,
-    onOpen: () -> Unit,
+    onOpen: (() -> Unit)?,
     onOpenWithExternal: () -> Unit,
     onInspectArchive: (() -> Unit)?,
     onCompressToZip: () -> Unit,
@@ -497,11 +539,13 @@ fun FileContextualMenuSheet(
                         .verticalScroll(rememberScrollState())
                         .padding(vertical = 6.dp)
                 ) {
-                    PopupActionItem(
-                        icon = Icons.Outlined.FolderOpen,
-                        label = if (item.isDirectory) "Open Folder" else "Open Preview",
-                        onClick = { onDismiss(); onOpen() }
-                    )
+                    if (onOpen != null) {
+                        PopupActionItem(
+                            icon = Icons.Outlined.FolderOpen,
+                            label = if (item.isDirectory) "Open Folder" else "Open Preview",
+                            onClick = { onDismiss(); onOpen() }
+                        )
+                    }
 
                     if (!item.isDirectory) {
                         PopupActionItem(
